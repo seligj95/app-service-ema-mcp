@@ -1,0 +1,11 @@
+.azure/*/.env
+.coverage
+.env
+.pytest_cache/
+.playwright-mcp/
+.ruff_cache/
+.venv/
+__pycache__/
+*.egg-info/
+dist/
+htmlcov/

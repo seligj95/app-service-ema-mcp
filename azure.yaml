@@ -1,0 +1,27 @@
+# Azure Developer CLI configuration
+# https://aka.ms/azure-dev-yaml
+
+name: app-service-ema-mcp
+
+services:
+  web:
+    project: .
+    host: appservice
+    language: python
+
+infra:
+  provider: bicep
+
+hooks:
+  preprovision:
+    posix:
+      shell: sh
+      run: ./scripts/configure-entra-app.sh
+      interactive: true
+      continueOnError: false
+    windows:
+      shell: pwsh
+      run: ./scripts/configure-entra-app.ps1
+      interactive: true
+      continueOnError: false
+

@@ -1,0 +1,198 @@
+<p>A few weeks ago I wrote about what the latest MCP changes meant for scaling on Azure App Service. This time, the protocol change is about a different kind of scale: how an enterprise connects hundreds or thousands of employees to MCP servers without making every person authorize every server one at a time.</p>
+<p><a href="https://modelcontextprotocol.io/extensions/auth/enterprise-managed-authorization">Enterprise-Managed Authorization (EMA)</a> is now a stable MCP extension. It makes the organization&#39;s identity provider the policy decision point, replaces repeated server-by-server browser prompts with an identity assertion grant, and gives security teams a central place to grant and revoke access.</p>
+<p>That sounds a lot like Microsoft Entra preauthorization and App Service Authentication. But while building the sample for this post, I found an important distinction:</p>
+<blockquote>
+<p>A centrally governed OAuth experience is not automatically the EMA protocol.</p>
+</blockquote>
+<p>App Service and Entra can give you a strongly governed MCP endpoint today. The full EMA flow additionally requires the enterprise identity provider to issue an Identity Assertion JWT Authorization Grant, or ID-JAG, and the MCP authorization server to exchange it. Same goal, related building blocks, different wire protocol.</p>
+<p>So I built both.</p>
+<h2>Why the normal OAuth flow gets expensive</h2>
+<p>Standard MCP authorization is user-driven. A client discovers an MCP server, sends the user through that server&#39;s authorization flow, receives an access token, and repeats the process for the next server.</p>
+<p>That is a good property for consumer scenarios. The user chooses which application can reach which data.</p>
+<p>At enterprise scale, the same pattern becomes an authorization tax:</p>
+<ul>
+<li>Every employee has to connect every approved MCP server.</li>
+<li>Consent and account-selection prompts create inconsistent setup.</li>
+<li>Security teams have to reason about access across many separate authorization relationships.</li>
+<li>Offboarding and policy changes are harder to apply from one control plane.</li>
+<li>Work and personal identities can get mixed together at the worst possible boundary: the tool that can act on a user&#39;s behalf.</li>
+</ul>
+<p>EMA moves the authoritative decision back to the enterprise IdP.</p>
+<h2>What EMA changes on the wire</h2>
+<p>The user still signs in to the MCP host with the corporate identity provider. The difference comes when the client needs an access token for an MCP server.</p>
+<ol>
+<li>The MCP client exchanges the user&#39;s identity assertion at the enterprise IdP for an ID-JAG. The stable extension uses OAuth token exchange semantics from <a href="https://datatracker.ietf.org/doc/html/rfc8693">RFC 8693</a>.</li>
+<li>The IdP evaluates enterprise policy for the requested client, MCP resource, user, and scopes.</li>
+<li>If policy allows access, the IdP issues a short-lived, audience-bound ID-JAG.</li>
+<li>The client presents that JWT to the MCP authorization server using the JWT bearer grant from <a href="https://datatracker.ietf.org/doc/html/rfc7523">RFC 7523</a>.</li>
+<li>The authorization server validates the assertion and returns the resource access token the client uses for MCP calls.</li>
+</ol>
+<p><img src="https://raw.githubusercontent.com/seligj95/app-service-ema-mcp/main/assets/authorization-paths.png" alt="Standard Entra OAuth on App Service compared with the EMA ID-JAG exchange"></p>
+<p>The user never goes through a second browser flow at the MCP authorization server. The enterprise IdP already made the decision.</p>
+<p>That gives the organization three useful properties:</p>
+<ul>
+<li><strong>Authorize once, inherit everywhere.</strong> Admins enable approved servers and users receive access according to their existing groups and roles.</li>
+<li><strong>Central policy and revocation.</strong> Conditional access, employment state, device requirements, and other policy remain in the IdP.</li>
+<li><strong>A cleaner identity boundary.</strong> The enterprise login is the source of authority instead of an account picker at every MCP server.</li>
+</ul>
+<h2>What Entra and App Service provide today</h2>
+<p>Azure App Service already has a very good home for an enterprise MCP resource server: <a href="https://learn.microsoft.com/azure/app-service/configure-authentication-mcp">App Service Authentication</a> sits in front of the application and validates Microsoft Entra access tokens before a request reaches your Python process.</p>
+<p>In the deployable half of the sample, App Service:</p>
+<ul>
+<li>publishes OAuth protected resource metadata for MCP discovery;</li>
+<li>requires authentication on <code>/mcp</code> and returns <code>401</code> to nonbrowser clients;</li>
+<li>validates token signature, issuer, audience, and lifetime;</li>
+<li>allows only the configured client application IDs;</li>
+<li>injects the validated principal into platform-controlled request headers;</li>
+<li>leaves only <code>/</code> and <code>/health</code> public;</li>
+<li>sends OpenTelemetry data to Application Insights with managed identity.</li>
+</ul>
+<p>The Entra application exposes <code>user_impersonation</code> and preauthorizes Visual Studio Code and Azure CLI. Tenant administrators can then apply Conditional Access to the enterprise application and inspect Entra sign-in logs.</p>
+<p>That is centrally governed OAuth. It removes consent prompts for known clients and puts token validation at the platform edge.</p>
+<p>It is not native EMA because this path does not ask Entra to issue an ID-JAG through RFC 8693, and there is no RFC 7523 assertion exchange at a separate MCP authorization server.</p>
+<p>Here is the practical comparison:</p>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Entra + App Service path</th>
+<th>EMA path</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Central tenant policy</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Protected resource metadata</td>
+<td>Yes</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Known-client preauthorization</td>
+<td>Yes</td>
+<td>Not the core mechanism</td>
+</tr>
+<tr>
+<td>Per-server browser flow</td>
+<td>Avoided for preauthorized clients</td>
+<td>Avoided by protocol design</td>
+</tr>
+<tr>
+<td>Enterprise IdP issues an ID-JAG</td>
+<td>No</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>MCP authorization server exchanges the ID-JAG</td>
+<td>No</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Included in the sample</td>
+<td>Deployable Azure app</td>
+<td>Local interoperability lab</td>
+</tr>
+</tbody></table>
+<p>The distinction matters because &quot;no consent prompt&quot; describes a user experience, not a protocol proof.</p>
+<h2>I built both paths on purpose</h2>
+<p>The companion repository is <a href="https://github.com/seligj95/app-service-ema-mcp">seligj95/app-service-ema-mcp</a>.</p>
+<p>The Azure path is a FastAPI MCP server running on Linux App Service. It exposes two read-only tools:</p>
+<ul>
+<li><code>whoami</code> returns the tenant, client, subject, roles, and scopes that App Service Authentication validated.</li>
+<li><code>authorization_model</code> states exactly which authorization model protects the deployment.</li>
+</ul>
+<p>The local path runs four components in one process:</p>
+<ul>
+<li>a stand-in enterprise IdP;</li>
+<li>an MCP authorization server;</li>
+<li>an MCP resource server;</li>
+<li>an MCP client using the official Python SDK&#39;s identity-assertion APIs.</li>
+</ul>
+<p>The SDK&#39;s <code>IdentityAssertionOAuthProvider</code> covers the second leg: the RFC 7523 JWT bearer grant from the MCP client to the MCP authorization server. The first leg, the RFC 8693 exchange with the enterprise IdP that produces the ID-JAG, is deployment-specific and supplied through the SDK&#39;s <code>assertion_provider</code> callback. The lab fulfills that callback with its in-process stand-in IdP.</p>
+<p>The lab validates the ID-JAG signature, <code>typ</code>, issuer, audience, client ID, resource, scopes, expiration, and single-use <code>jti</code>. It also tests rejection cases for the wrong issuer, wrong audience, wrong resource, scope escalation, expiration, and replay. The lab deliberately requires a <code>resource</code> claim, which is stricter than the stable specification&#39;s optional claim; production authorization servers should choose that posture explicitly.</p>
+<p>The stand-in IdP and in-memory token store are deliberately not production components. They make the protocol visible and testable without pretending Entra currently exposes the exact issuance flow used by the lab.</p>
+<h2>Run the EMA flow locally</h2>
+<p>Clone the repository and install the project:</p>
+<pre><code class="language-bash">git clone https://github.com/seligj95/app-service-ema-mcp
+cd app-service-ema-mcp
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e &quot;.[dev]&quot;
+</code></pre>
+<p>Then run the complete ID-JAG exchange:</p>
+<pre><code class="language-bash">python -m examples.ema_lab.client
+</code></pre>
+<p>The final result is the identity and authorization context returned by the MCP server:</p>
+<pre><code class="language-text">{&#39;subject&#39;: &#39;alice@example.com&#39;, &#39;client_id&#39;: &#39;finance-agent&#39;,
+ &#39;scopes&#39;: [&#39;mcp:whoami&#39;], &#39;resource&#39;: &#39;http://localhost/mcp&#39;}
+</code></pre>
+<p>Run the test suite to see both the successful exchange and the rejection boundaries:</p>
+<pre><code class="language-bash">python -m ruff check .
+python -m pytest
+</code></pre>
+<p>One implementation note: the current PyPI <code>mcp</code> 1.28.1 package does not yet contain the identity-assertion APIs used by the stable extension. The sample pins an exact commit from the official Python SDK until those APIs ship in a release.</p>
+<h2>Deploy the Entra-governed MCP server</h2>
+<p>The repository includes azd and Bicep for a Basic B1 Linux App Service plan, Python 3.14, App Service Authentication, protected resource metadata, Log Analytics, Application Insights, and managed-identity telemetry.</p>
+<p>After choosing a subscription:</p>
+<pre><code class="language-bash">azd auth login
+azd env new ema-mcp
+azd env set AZURE_SUBSCRIPTION_ID &lt;subscription-id&gt;
+azd env set AZURE_LOCATION eastus
+./scripts/configure-entra-app.sh
+azd up
+</code></pre>
+<p>The Entra bootstrap runs once before <code>azd up</code> because azd resolves required Bicep parameters before the preprovision hook. After that, the hook reruns the same idempotent configuration on each provision.</p>
+<p>Verify the deployed boundary:</p>
+<pre><code class="language-bash">./scripts/verify-deployment.sh
+</code></pre>
+<p>The script checks that protected resource metadata is available, an anonymous MCP request is rejected, Azure CLI can obtain the delegated API token, and the same MCP request succeeds with that token.</p>
+<p>I also invoked <code>whoami</code> against the live deployment. App Service returned the expected Azure CLI client and the delegated scope:</p>
+<pre><code class="language-json">{
+  &quot;authentication_type&quot;: &quot;aad&quot;,
+  &quot;client_id&quot;: &quot;04b07795-8ddb-461a-bbee-02f9e1bf7b46&quot;,
+  &quot;scopes&quot;: [&quot;user_impersonation&quot;]
+}
+</code></pre>
+<p>The corresponding custom trace arrived in Application Insights through the App Service managed identity, with local telemetry authentication disabled.</p>
+<p>The response above is shortened for readability. The complete tool result also includes <code>name</code>, <code>subject</code>, <code>tenant_id</code>, and <code>roles</code>.</p>
+<h2>Three details worth carrying into production</h2>
+<p>The platform did the hard security work, but three integration details were easy to miss.</p>
+<h3>1. Allow the audience Entra actually emits</h3>
+<p>The client requests <code>api://&lt;application-id&gt;/user_impersonation</code>, but a v2 delegated access token can carry the bare application client ID in <code>aud</code>. The sample allows both the bare client ID and the <code>api://</code> form while still rejecting tokens for every other resource.</p>
+<h3>2. Keep the SDK&#39;s DNS-rebinding protection</h3>
+<p>The MCP Python SDK defaults to localhost when a server does not declare its deployment hostname. That is a safe local default, but a deployed request correctly fails with <code>421 Invalid Host header</code>.</p>
+<p>The sample reads <code>WEBSITE_HOSTNAME</code> and allowlists only that exact App Service hostname and its optional port form. It does not disable the protection.</p>
+<h3>3. Account for App Service claim mapping</h3>
+<p>App Service maps some JWT claim names before it builds <code>X-MS-CLIENT-PRINCIPAL</code>. For example, the delegated <code>scp</code> value can arrive under the mapped scope claim URI.</p>
+<p>The application accepts both representations, while continuing to trust only the principal header injected by App Service. A caller-supplied identity header never becomes proof of authentication because the platform strips and replaces these headers at the edge.</p>
+<h2>The production checklist</h2>
+<p>This sample gives you the authorization boundary, not every production control. Before using the pattern for a real tool surface:</p>
+<ul>
+<li>Apply Conditional Access deliberately, starting in report-only mode.</li>
+<li>Add tool-level scope or role checks when different tools have different sensitivity.</li>
+<li>Use managed identity or an explicit on-behalf-of flow for downstream APIs; never forward the MCP resource token.</li>
+<li>Add private networking or an API gateway when the workload requires network isolation.</li>
+<li>Keep access tokens and ID-JAGs short-lived.</li>
+<li>Validate ID-JAG signatures with the enterprise IdP&#39;s published JWKS, discovered from its authorization server metadata. The lab&#39;s shared HMAC key exists only to keep the local flow self-contained.</li>
+<li>Enforce single-use ID-JAG replay protection at the authorization server.</li>
+<li>Log authorization decisions without logging bearer tokens or assertion contents.</li>
+<li>Replace the SDK Git pin after the identity-assertion APIs reach a tested package release.</li>
+</ul>
+<h2>The takeaway</h2>
+<p>EMA is bigger than eliminating another consent screen. It defines how an enterprise IdP becomes the authorization control plane for an MCP fleet, with a portable assertion that an MCP authorization server can validate.</p>
+<p>Entra ID and App Service already give you many of the outcomes enterprises need: tenant policy, known-client governance, protected resource discovery, platform token validation, Conditional Access, and centralized telemetry.</p>
+<p>Just name the boundary honestly.</p>
+<p>Use the App Service path when you want a deployable, Entra-governed MCP endpoint today. Use the local ID-JAG lab to understand and test the stable EMA protocol. As identity providers expose interoperable ID-JAG issuance, the resource side is ready for the final exchange instead of needing another custom authorization design.</p>
+<p>That is the part I like most about the extension: enterprise authorization stops being an experience every MCP server invents and becomes a protocol the ecosystem can share.</p>
+<h2>Resources</h2>
+<ul>
+<li><a href="https://modelcontextprotocol.io/extensions/auth/enterprise-managed-authorization">Enterprise-Managed Authorization extension</a></li>
+<li><a href="https://blog.modelcontextprotocol.io/posts/enterprise-managed-auth/">Enterprise-Managed Authorization announcement</a></li>
+<li><a href="https://github.com/modelcontextprotocol/ext-auth/blob/main/specification/stable/enterprise-managed-authorization.mdx">Stable EMA specification</a></li>
+<li><a href="https://github.com/modelcontextprotocol/python-sdk/blob/main/docs/client/identity-assertion.md">MCP Python SDK identity assertion guide</a></li>
+<li><a href="https://learn.microsoft.com/azure/app-service/configure-authentication-mcp">Configure MCP server authorization on App Service</a></li>
+<li><a href="https://learn.microsoft.com/azure/app-service/configure-authentication-mcp-server-vscode">Secure MCP calls from Visual Studio Code</a></li>
+<li><a href="https://github.com/seligj95/app-service-ema-mcp">Companion sample</a></li>
+</ul>

@@ -1,0 +1,10 @@
+BASE_URL = "http://localhost"
+ISSUER = f"{BASE_URL}/"
+MCP_URL = f"{BASE_URL}/mcp"
+IDP_ISSUER = "https://enterprise-idp.example"
+
+DEMO_CLIENT_ID = "finance-agent"
+DEMO_CLIENT_SECRET = "demo-only-client-secret"
+DEMO_SUBJECT = "alice@example.com"
+DEMO_SCOPE = "mcp:whoami"
+IDP_SIGNING_KEY = "demo-only-id-jag-signing-key-not-for-production"

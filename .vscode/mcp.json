@@ -1,0 +1,20 @@
+{
+  "inputs": [
+    {
+      "id": "deployedMcpUrl",
+      "type": "promptString",
+      "description": "Deployed MCP URL from `azd env get-value MCP_URL`"
+    }
+  ],
+  "servers": {
+    "app-service-ema-mcp-local": {
+      "type": "http",
+      "url": "http://localhost:8000/mcp"
+    },
+    "app-service-ema-mcp-azure": {
+      "type": "http",
+      "url": "${input:deployedMcpUrl}"
+    }
+  }
+}
+
