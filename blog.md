@@ -50,12 +50,12 @@ That gives the organization three useful properties:
 
 ## What Entra and App Service provide today
 
-Azure App Service already has a very good home for an enterprise MCP resource server: [App Service Authentication](https://learn.microsoft.com/azure/app-service/configure-authentication-mcp) sits in front of the application and validates Microsoft Entra access tokens before a request reaches your Python process.
+Azure App Service already has a very good home for an enterprise MCP resource server: [App Service Authentication](https://learn.microsoft.com/azure/app-service/configure-authentication-mcp) sits in front of the application and validates Microsoft Entra access tokens before a request reaches your Python process. App Service Authentication's MCP authorization integration and protected resource metadata support are currently in preview.
 
 In the deployable half of the sample, App Service:
 
 - publishes OAuth protected resource metadata for MCP discovery;
-- requires authentication on `/mcp` and returns `401` to nonbrowser clients;
+- requires authentication on `/mcp` and returns `401` to unauthenticated requests;
 - validates token signature, issuer, audience, and lifetime;
 - allows only the configured client application IDs;
 - injects the validated principal into platform-controlled request headers;
@@ -74,13 +74,19 @@ Here is the practical comparison:
 | --- | --- | --- |
 | Central tenant policy | Yes | Yes |
 | Protected resource metadata | Yes | Yes |
-| Known-client preauthorization | Yes | Not the core mechanism |
+| Known-client preauthorization | Yes, through Entra preauthorization | Often still required at the IdP and authorization server |
 | Per-server browser flow | Avoided for preauthorized clients | Avoided by protocol design |
 | Enterprise IdP issues an ID-JAG | No | Yes |
 | MCP authorization server exchanges the ID-JAG | No | Yes |
 | Included in the sample | Deployable Azure app | Local interoperability lab |
 
 The distinction matters because "no consent prompt" describes a user experience, not a protocol proof.
+
+### Could you run full EMA on App Service today?
+
+Yes. App Service does not prevent you from deploying the complete EMA flow. If your enterprise IdP can issue ID-JAGs, you can implement the resource authorization server and MCP token validation in application code—or point the MCP server at a separate authorization service. App Service then remains the compute platform rather than the authorization boundary.
+
+That approach replaces Easy Auth's platform-managed token validation with responsibilities such as token issuance, signing-key management, ID-JAG validation, replay protection, scope enforcement, and audit logging. The remaining prerequisite is still an enterprise IdP and MCP client that support the ID-JAG exchange.
 
 ## I built both paths on purpose
 
@@ -136,7 +142,7 @@ python -m ruff check .
 python -m pytest
 ```
 
-One implementation note: the current PyPI `mcp` 1.28.1 package does not yet contain the identity-assertion APIs used by the stable extension. The sample pins an exact commit from the official Python SDK until those APIs ship in a release.
+One implementation note: at the time of writing, PyPI `mcp` 1.28.1 does not yet contain the identity-assertion APIs used by the stable extension. The sample pins an exact commit from the official Python SDK until those APIs ship in a release.
 
 ## Deploy the Entra-governed MCP server
 
@@ -163,7 +169,7 @@ Verify the deployed boundary:
 
 The script checks that protected resource metadata is available, an anonymous MCP request is rejected, Azure CLI can obtain the delegated API token, and the same MCP request succeeds with that token.
 
-I also invoked `whoami` against the live deployment. App Service returned the expected Azure CLI client and the delegated scope:
+During deployment validation, I invoked `whoami` against the deployed app. App Service returned the expected Azure CLI client and the delegated scope:
 
 ```json
 {
@@ -219,7 +225,7 @@ Entra ID and App Service already give you many of the outcomes enterprises need:
 
 Just name the boundary honestly.
 
-Use the App Service path when you want a deployable, Entra-governed MCP endpoint today. Use the local ID-JAG lab to understand and test the stable EMA protocol. As identity providers expose interoperable ID-JAG issuance, the resource side is ready for the final exchange instead of needing another custom authorization design.
+Use App Service and Easy Auth when you want a deployable, Entra-governed MCP endpoint today. If your IdP already supports ID-JAG issuance, App Service can also host a custom EMA authorization implementation. Otherwise, use the local lab to understand and test the protocol while platform-native support develops.
 
 That is the part I like most about the extension: enterprise authorization stops being an experience every MCP server invents and becomes a protocol the ecosystem can share.
 
